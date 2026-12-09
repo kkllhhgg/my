@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
+import { buffer } from '@kit.ArkTS';
 import { Vault, VaultRecord } from '../vault/Vault';
 
 @Entry
@@ -87,12 +88,26 @@ struct Index {
       const opts = new picker.DocumentSelectOptions(); opts.maxSelectNumber = 1;
       const uris = await doc.select(opts);
       if (uris.length === 0) { return; }
-      const stat = fileIo.statSync(uris[0]);
-      if (stat.size > 5000000) { throw new Error('Backup too large'); }
-      const data = await fileIo.readText(uris[0]);
-      this.restoreData = data; this.restoring = true; this.master = ''; this.recoveryMode = false;
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
+      let total: number = 0;
+      const all = new Uint8Array(5000001);
+      try {
+        while (total < all.length) {
+          const chunk = new ArrayBuffer(Math.min(65536, all.length - total));
+          const read = fileIo.readSync(file.fd, chunk);
+          if (read <= 0) { break; }
+          all.set(new Uint8Array(chunk, 0, read), total);
+          total += read;
+        }
+      } finally { fileIo.closeSync(file); }
+      if (total === 0 || total > 5000000) { throw new Error('Invalid backup size'); }
+      this.restoreData = buffer.from(all.subarray(0, total)).toString('utf-8');
+      this.restoring = true; this.master = ''; this.recoveryMode = false;
       this.message = '输入备份的主密码或恢复密钥；验证后会替换当前密码库。';
-    } catch (_) { this.message = '无法读取备份文件。'; }
+    } catch (error) {
+      console.error('Backup read failed, code: ' + (error as BusinessError).code);
+      this.message = '无法读取备份文件。';
+    }
   }
   async restoreBackup(): Promise<void> {
     if (this.vault === null || this.busy || !this.restoring) { return; }
