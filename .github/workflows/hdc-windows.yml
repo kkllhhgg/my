@@ -1,0 +1,33 @@
+name: Prepare Windows HDC tools
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/hdc-windows.yml'
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: ErBWs/setup-ohos@v2
+        with:
+          version: 6.1.1.280
+          cache: 'false'
+      - name: Locate HDC tools
+        shell: pwsh
+        run: |
+          $toolDir = Join-Path $env:OHOS_NDK_HOME 'toolchains'
+          if (-not (Test-Path (Join-Path $toolDir 'hdc.exe'))) { throw 'hdc.exe missing in expected SDK location' }
+          New-Item -ItemType Directory -Path hdc-tool | Out-Null
+          Copy-Item -LiteralPath (Join-Path $toolDir 'hdc.exe') -Destination hdc-tool
+          Get-ChildItem -LiteralPath $toolDir -Filter '*usb*.dll' | Copy-Item -Destination hdc-tool
+          Get-FileHash -Algorithm SHA256 hdc-tool/* | Format-Table
+          Get-AuthenticodeSignature hdc-tool/hdc.exe | Format-List Status,StatusMessage,SignerCertificate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdc-windows-sdk
+          path: hdc-tool/*
+          if-no-files-found: error
+          retention-days: 1
