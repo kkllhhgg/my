@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+oh_modules/
+.hvigor/
+build/
+local.properties
+*.p12
+*.p7b
+*.cer
+*.csr
+*.pem
+*.key
