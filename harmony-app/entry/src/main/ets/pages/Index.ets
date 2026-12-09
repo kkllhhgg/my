@@ -1,78 +1,156 @@
-import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { common } from '@kit.AbilityKit';
+import { Vault, VaultRecord } from '../vault/Vault';
 
 @Entry
 @Component
 struct Index {
-  @State result: string = '尚未在手机上运行自检';
-  @State running: boolean = false;
+  @State ready: boolean = false;
+  @State exists: boolean = false;
+  @State unlocked: boolean = false;
+  @State busy: boolean = false;
+  @State recoveryMode: boolean = false;
+  @State resetMode: boolean = false;
+  @State recoveryNotice: string = '';
+  @State master: string = '';
+  @State search: string = '';
+  @State site: string = '';
+  @State username: string = '';
+  @State password: string = '';
+  @State notes: string = '';
+  @State editId: string = '';
+  @State entries: VaultRecord[] = [];
+  @State message: string = '开发测试版：请勿输入真实密码。';
+  private vault: Vault | null = null;
+  private generation: number = 0;
+  private onBackground = (): void => { this.lock(); };
 
-  async runCryptoCheck(): Promise<void> {
-    this.running = true;
-    this.result = '正在检查系统加密接口…';
-    try {
-      // Public test vector only. No user passwords or vault data are processed here.
-      const spec: cryptoFramework.PBKDF2Spec = {
-        algName: 'PBKDF2', password: 'password', salt: new Uint8Array([115, 97, 108, 116]),
-        iterations: 1, keySize: 32
-      };
-      const derived = await cryptoFramework.createKdf('PBKDF2|SHA256').generateSecret(spec);
-      const expected = '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b';
-      let actual: string = '';
-      for (let i = 0; i < derived.data.length; i++) {
-        actual += derived.data[i].toString(16).padStart(2, '0');
-      }
-      if (actual !== expected) {
-        throw new Error('PBKDF2 test vector mismatch');
-      }
-      const key = await cryptoFramework.createSymKeyGenerator('AES256').convertKey(derived);
-      const params: cryptoFramework.GcmParamsSpec = {
-        algName: 'GcmParamsSpec',
-        iv: cryptoFramework.createRandom().generateRandomSync(12),
-        aad: { data: new Uint8Array(0) },
-        authTag: { data: new Uint8Array(16) }
-      };
-      const original: cryptoFramework.DataBlob = { data: new Uint8Array([1, 2, 3, 4]) };
-      const encryptor = cryptoFramework.createCipher('AES256|GCM');
-      await encryptor.init(cryptoFramework.CryptoMode.ENCRYPT_MODE, key, params);
-      const ciphertext = await encryptor.update(original);
-      params.authTag = await encryptor.doFinal(null);
-      const decryptor = cryptoFramework.createCipher('AES256|GCM');
-      await decryptor.init(cryptoFramework.CryptoMode.DECRYPT_MODE, key, params);
-      const plaintext = await decryptor.update(ciphertext);
-      await decryptor.doFinal(null);
-      if (plaintext.data.toString() !== original.data.toString()) {
-        throw new Error('AES-GCM roundtrip mismatch');
-      }
-      params.authTag.data[0] = params.authTag.data[0] ^ 1;
-      let rejected: boolean = false;
-      try {
-        const invalid = cryptoFramework.createCipher('AES256|GCM');
-        await invalid.init(cryptoFramework.CryptoMode.DECRYPT_MODE, key, params);
-        await invalid.update(ciphertext);
-        await invalid.doFinal(null);
-      } catch (_) {
-        rejected = true;
-      }
-      if (!rejected) {
-        throw new Error('AES-GCM authentication failed to reject tampering');
-      }
-      this.result = '自检通过：密钥派生、加解密和篡改检测。';
-    } catch (_) {
-      this.result = '自检失败：请勿使用此开发版保存密码。';
-    } finally {
-      this.running = false;
-    }
+  async aboutToAppear(): Promise<void> {
+    const context = getContext(this) as common.UIAbilityContext;
+    context.eventHub.on('vault-background', this.onBackground);
+    try { this.vault = await Vault.open(context); this.exists = this.vault.hasVault(); this.ready = true; }
+    catch (_) { this.message = '无法打开本地存储，请重新启动应用。'; }
   }
-
+  aboutToDisappear(): void {
+    (getContext(this) as common.UIAbilityContext).eventHub.off('vault-background', this.onBackground);
+    this.lock();
+  }
+  lock(): void {
+    this.generation++;
+    if (this.vault !== null) { this.vault.lock(); }
+    this.unlocked = false; this.master = ''; this.entries = []; this.search = '';
+    this.clearForm(); this.recoveryNotice = ''; this.resetMode = false;
+  }
+  clearForm(): void { this.site=''; this.username=''; this.password=''; this.notes=''; this.editId=''; }
+  async authenticate(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const vault = this.vault;
+    const generation = this.generation;
+    this.busy = true;
+    try {
+      if (!this.exists) {
+        const recovery = await vault.create(this.master);
+        this.exists = true;
+        if (generation !== this.generation) { vault.lock(); this.message = '创建已完成，请用主密码解锁。'; return; }
+        this.recoveryNotice = recovery;
+        this.unlocked = true;
+        this.message = '请离线记录恢复密钥。丢失后将无法找回。';
+      } else {
+        await vault.unlock(this.recoveryMode ? this.master.trim() : this.master, this.recoveryMode);
+        if (generation !== this.generation) { vault.lock(); return; }
+        this.unlocked = true; this.entries = vault.records.slice();
+        this.resetMode = this.recoveryMode; this.recoveryMode = false;
+        this.message = this.resetMode ? '请输入新主密码并重设。' : '已解锁。开发测试版，请勿保存真实密码。';
+      }
+      this.master = '';
+    } catch (_) { this.message = this.exists ? '解锁失败：密码或恢复密钥不正确，或数据损坏。' : '创建失败：主密码至少需要 10 个字符。'; }
+    finally { this.busy = false; }
+  }
+  async resetPassword(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const generation = this.generation; this.busy = true;
+    try {
+      await this.vault.resetPassword(this.master);
+      if (generation !== this.generation) { this.vault.lock(); return; }
+      this.master=''; this.resetMode=false; this.message='主密码已重设。';
+    } catch (_) { this.message='重设失败：主密码至少需要 10 个字符。'; }
+    finally { this.busy=false; }
+  }
+  async saveEntry(replaceId: string): Promise<void> {
+    if (this.vault === null || this.busy || this.site.trim().length === 0) { this.message='请输入网站或应用名称。'; return; }
+    const vault = this.vault; const generation = this.generation;
+    const record: VaultRecord = { id: replaceId.length > 0 ? replaceId : Vault.newId(), site: this.site.trim(),
+      username: this.username, password: this.password, notes: this.notes };
+    let next: VaultRecord[] = this.entries.filter((item: VaultRecord) => item.id !== replaceId);
+    next.push(record); this.busy = true;
+    try { await vault.save(next); if (generation !== this.generation) { vault.lock(); return; }
+      this.entries = next; this.clearForm(); this.message='已保存。'; }
+    catch (_) { this.message='保存失败，请重试。'; } finally { this.busy=false; }
+  }
+  addOrConfirm(): void {
+    if (this.site.trim().length === 0) { this.message='请输入网站或应用名称。'; return; }
+    if (this.editId.length > 0) { this.saveEntry(this.editId); return; }
+    const matches = this.entries.filter((r: VaultRecord) => r.site.toLowerCase() === this.site.trim().toLowerCase());
+    if (matches.length === 0) { this.saveEntry(''); return; }
+    AlertDialog.show({ title: '发现相同网站或应用', message: '新增会保留已有记录；如需替换，请先点击对应记录的“编辑”。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '新增记录', action: () => { this.saveEntry(''); } } });
+  }
+  async deleteEntry(id: string): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const vault = this.vault; const generation = this.generation; this.busy=true;
+    const next = this.entries.filter((r: VaultRecord) => r.id !== id);
+    try { await vault.save(next); if (generation !== this.generation) { vault.lock(); return; }
+      this.entries=next; this.message='已删除。'; }
+    catch (_) { this.message='删除失败。'; } finally { this.busy=false; }
+  }
+  @Builder recordView(record: VaultRecord) {
+    Column({ space: 5 }) {
+      Text(record.site).fontSize(19).fontWeight(FontWeight.Bold).width('100%')
+      Text('账号：' + record.username).width('100%')
+      Text('密码：••••••••').width('100%')
+      Row({ space: 12 }) {
+        Button('编辑').onClick(() => { this.editId=record.id; this.site=record.site; this.username=record.username;
+          this.password=record.password; this.notes=record.notes; })
+        Button('删除').onClick(() => { AlertDialog.show({ title:'删除记录？', message:'此操作无法撤销。',
+          primaryButton:{value:'取消',action:()=>{}}, secondaryButton:{value:'删除',action:()=>{this.deleteEntry(record.id);}} }); })
+      }.width('100%')
+    }.padding(12).width('100%').backgroundColor('#F2F5F8').borderRadius(12)
+  }
   build() {
-    Column({ space: 18 }) {
-      Text('密码库开发版').fontSize(28).fontWeight(FontWeight.Bold)
-      Text('密码管理、存储和恢复功能尚未完成，请勿输入真实密码。').fontSize(16)
-      Button(this.running ? '正在自检' : '运行加密接口自检')
-        .enabled(!this.running)
-        .onClick(() => { this.runCryptoCheck(); })
-      Text(this.result).fontSize(16)
-    }
-    .width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center)
+    Scroll() {
+      Column({ space: 12 }) {
+        Text('本地密码库 · 开发测试版').fontSize(24).fontWeight(FontWeight.Bold)
+        Text(this.message).fontSize(14).fontColor('#A33A2A').width('100%')
+        if (!this.ready) { Text('正在打开…') }
+        else if (!this.unlocked) {
+          Text(!this.exists ? '创建密码库' : (this.recoveryMode ? '使用恢复密钥' : '解锁密码库')).fontSize(20)
+          TextInput({placeholder: !this.exists ? '设置主密码，至少 10 个字符' : (this.recoveryMode ? '恢复密钥' : '主密码'), text:this.master})
+            .type(InputType.Password).onChange((v: string) => { this.master=v; })
+          Button(this.busy ? '处理中…' : (!this.exists ? '创建' : '解锁')).enabled(!this.busy).onClick(() => { this.authenticate(); })
+          if (this.exists) { Button(this.recoveryMode ? '使用主密码' : '使用恢复密钥').enabled(!this.busy).onClick(() => { this.recoveryMode=!this.recoveryMode; this.master=''; }) }
+        } else if (this.resetMode) {
+          TextInput({placeholder:'输入新的主密码（至少 10 个字符）',text:this.master}).type(InputType.Password).onChange((v:string)=>{this.master=v;})
+          Button('重设主密码').enabled(!this.busy).onClick(()=>{this.resetPassword();})
+          Button('锁定').onClick(()=>{this.lock();})
+        } else {
+          if (this.recoveryNotice.length > 0) {
+            Text('请将以下恢复密钥抄写到安全位置：').fontWeight(FontWeight.Bold)
+            Text(this.recoveryNotice).textCopyOptions(CopyOptions.LocalDevice).fontSize(14)
+            Button('已妥善记录').onClick(()=>{this.recoveryNotice='';})
+          }
+          Button('锁定密码库').onClick(()=>{this.lock();})
+          TextInput({placeholder:'搜索网站或应用',text:this.search}).onChange((v:string)=>{this.search=v;})
+          ForEach(this.entries.filter((r:VaultRecord)=>r.site.toLowerCase().includes(this.search.toLowerCase())),
+            (record:VaultRecord)=>{this.recordView(record)}, (record:VaultRecord)=>record.id)
+          Text(this.editId.length > 0 ? '编辑记录' : '新增记录').fontSize(20)
+          TextInput({placeholder:'网站或应用名称',text:this.site}).onChange((v:string)=>{this.site=v;})
+          TextInput({placeholder:'账号',text:this.username}).onChange((v:string)=>{this.username=v;})
+          TextInput({placeholder:'密码',text:this.password}).type(InputType.Password).onChange((v:string)=>{this.password=v;})
+          Button('随机生成密码').onClick(()=>{this.password=Vault.generateSecret();})
+          TextInput({placeholder:'备注',text:this.notes}).onChange((v:string)=>{this.notes=v;})
+          Row({space:12}) { Button('保存').enabled(!this.busy).onClick(()=>{this.addOrConfirm();}); Button('清空').onClick(()=>{this.clearForm();}) }
+        }
+      }.width('100%').padding(20)
+    }.width('100%').height('100%')
   }
 }
