@@ -56,15 +56,15 @@ export class Fingerprint {
       {tag:huks.HuksTag.HUKS_TAG_KEY_AUTH_PURPOSE,value:huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT}
     ];
     try { await huks.generateKeyItem(ALIAS,{properties:properties}); }
-    catch (error) { console.error('Fingerprint generate error code: ' + (error as BusinessError).code); throw error; }
+    catch (error) { console.error('Fingerprint generate error code: ' + (error as BusinessError).code); throw new Error("Fingerprint operation failed"); }
     const nonce=cryptoFramework.createRandom().generateRandomSync(12).data;
     const opts: huks.HuksOptions={properties:operation(huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT,nonce),inData:dataKey};
     let session: huks.HuksSessionHandle;
     try { session=await huks.initSession(ALIAS,opts); }
-    catch (error) { console.error('Fingerprint encrypt init error code: ' + (error as BusinessError).code); throw error; }
+    catch (error) { console.error('Fingerprint encrypt init error code: ' + (error as BusinessError).code); throw new Error("Fingerprint operation failed"); }
     let result: huks.HuksReturnResult;
     try { result=await huks.finishSession(session.handle,opts); }
-    catch (error) { console.error('Fingerprint encrypt finish error code: ' + (error as BusinessError).code); throw error; }
+    catch (error) { console.error('Fingerprint encrypt finish error code: ' + (error as BusinessError).code); throw new Error("Fingerprint operation failed"); }
     if (result.outData === undefined) { throw new Error('Key wrapping failed'); }
     const out: FingerprintEnvelope={version:1,nonce:hex(nonce),ciphertext:hex(result.outData)};
     return JSON.stringify(out);
