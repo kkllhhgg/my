@@ -37,6 +37,16 @@ jobs:
       - name: Build unsigned HAP
         working-directory: harmony-app
         run: hvigorw assembleHap --mode module -p product=default --no-daemon
+      - name: Prepare HAP signing tool
+        run: |
+          test -f "$OHOS_NDK_HOME/toolchains/lib/hap-sign-tool.jar"
+          sha256sum "$OHOS_NDK_HOME/toolchains/lib/hap-sign-tool.jar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hap-sign-tool
+          path: ${{ env.OHOS_NDK_HOME }}/toolchains/lib/hap-sign-tool.jar
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: harmony-scaffold-unsigned
