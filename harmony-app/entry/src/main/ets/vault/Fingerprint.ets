@@ -1,6 +1,7 @@
 import { huks } from '@kit.UniversalKeystoreKit';
 import { userAuth } from '@kit.UserAuthenticationKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 const ALIAS: string = 'localvault.fingerprint.v1';
 function hex(b: Uint8Array): string { let s: string=''; for (let i=0; i<b.length; i++) { s+=b[i].toString(16).padStart(2,'0'); } return s; }
@@ -54,11 +55,16 @@ export class Fingerprint {
       {tag:huks.HuksTag.HUKS_TAG_CHALLENGE_TYPE,value:huks.HuksChallengeType.HUKS_CHALLENGE_TYPE_NORMAL},
       {tag:huks.HuksTag.HUKS_TAG_KEY_AUTH_PURPOSE,value:huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT}
     ];
-    await huks.generateKeyItem(ALIAS,{properties:properties});
+    try { await huks.generateKeyItem(ALIAS,{properties:properties}); }
+    catch (error) { console.error('Fingerprint generate error code: ' + (error as BusinessError).code); throw error; }
     const nonce=cryptoFramework.createRandom().generateRandomSync(12).data;
     const opts: huks.HuksOptions={properties:operation(huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT,nonce),inData:dataKey};
-    const session=await huks.initSession(ALIAS,opts);
-    const result=await huks.finishSession(session.handle,opts);
+    let session: huks.HuksSessionHandle;
+    try { session=await huks.initSession(ALIAS,opts); }
+    catch (error) { console.error('Fingerprint encrypt init error code: ' + (error as BusinessError).code); throw error; }
+    let result: huks.HuksReturnResult;
+    try { result=await huks.finishSession(session.handle,opts); }
+    catch (error) { console.error('Fingerprint encrypt finish error code: ' + (error as BusinessError).code); throw error; }
     if (result.outData === undefined) { throw new Error('Key wrapping failed'); }
     const out: FingerprintEnvelope={version:1,nonce:hex(nonce),ciphertext:hex(result.outData)};
     return JSON.stringify(out);
