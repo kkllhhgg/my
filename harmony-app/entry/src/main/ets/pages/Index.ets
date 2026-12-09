@@ -1,4 +1,6 @@
 import { common } from '@kit.AbilityKit';
+import { picker, fileIo } from '@kit.CoreFileKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { Vault, VaultRecord } from '../vault/Vault';
 
 @Entry
@@ -11,6 +13,8 @@ struct Index {
   @State recoveryMode: boolean = false;
   @State resetMode: boolean = false;
   @State recoveryNotice: string = '';
+  @State restoreData: string = '';
+  @State restoring: boolean = false;
   @State master: string = '';
   @State search: string = '';
   @State site: string = '';
@@ -18,6 +22,7 @@ struct Index {
   @State password: string = '';
   @State notes: string = '';
   @State editId: string = '';
+  @State revealedId: string = '';
   @State entries: VaultRecord[] = [];
   @State message: string = '开发测试版：请勿输入真实密码。';
   private vault: Vault | null = null;
@@ -38,9 +43,59 @@ struct Index {
     this.generation++;
     if (this.vault !== null) { this.vault.lock(); }
     this.unlocked = false; this.master = ''; this.entries = []; this.search = '';
-    this.clearForm(); this.recoveryNotice = ''; this.resetMode = false;
+    this.clearForm(); this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false;
   }
   clearForm(): void { this.site=''; this.username=''; this.password=''; this.notes=''; this.editId=''; }
+  async copyValue(value: string): Promise<void> {
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value);
+      const prop = data.getProperty(); prop.shareOption = pasteboard.ShareOption.LOCALDEVICE; data.setProperty(prop);
+      await board.setData(data);
+      const count = board.getChangeCount();
+      setTimeout(() => {
+        try { if (board.getChangeCount() === count) { board.clearData(); } } catch (_) {}
+      }, 30000);
+      this.message = '已复制；应用运行期间将在约 30 秒后尝试清除。';
+    } catch (_) { this.message = '复制失败。'; }
+  }
+  async exportBackup(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    try {
+      const content = await this.vault.backup();
+      const opts = new picker.DocumentSaveOptions(); opts.newFileNames = ['password-vault-backup.json'];
+      const doc = new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext);
+      const uris = await doc.save(opts);
+      if (uris.length === 0) { return; }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try { fileIo.writeSync(file.fd, content); } finally { fileIo.closeSync(file); }
+      this.message = '已导出加密备份。请妥善保管。';
+    } catch (_) { this.message = '备份导出失败或已取消。'; }
+  }
+  async selectBackup(): Promise<void> {
+    try {
+      const doc = new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext);
+      const opts = new picker.DocumentSelectOptions(); opts.maxSelectNumber = 1;
+      const uris = await doc.select(opts);
+      if (uris.length === 0) { return; }
+      const stat = fileIo.statSync(uris[0]);
+      if (stat.size > 5000000) { throw new Error('Backup too large'); }
+      const data = await fileIo.readText(uris[0]);
+      this.restoreData = data; this.restoring = true; this.master = ''; this.recoveryMode = false;
+      this.message = '输入备份的主密码或恢复密钥；验证后会替换当前密码库。';
+    } catch (_) { this.message = '无法读取备份文件。'; }
+  }
+  async restoreBackup(): Promise<void> {
+    if (this.vault === null || this.busy || !this.restoring) { return; }
+    this.busy = true;
+    try {
+      await this.vault.restoreBackup(this.restoreData, this.recoveryMode ? this.master.trim() : this.master, this.recoveryMode);
+      this.restoreData=''; this.restoring=false; this.master=''; this.recoveryMode=false;
+      this.exists=true; this.unlocked=false; this.entries=[];
+      this.message='备份已恢复，请使用备份对应的主密码或恢复密钥解锁。';
+    } catch (_) { this.message='恢复失败：备份损坏或密码不正确，原密码库未被替换。'; }
+    finally { this.busy=false; }
+  }
   async authenticate(): Promise<void> {
     if (this.vault === null || this.busy) { return; }
     const vault = this.vault;
@@ -107,7 +162,12 @@ struct Index {
     Column({ space: 5 }) {
       Text(record.site).fontSize(19).fontWeight(FontWeight.Bold).width('100%')
       Text('账号：' + record.username).width('100%')
-      Text('密码：••••••••').width('100%')
+      Text('密码：' + (this.revealedId === record.id ? record.password : '••••••••')).width('100%')
+      Row({ space: 6 }) {
+        Button(this.revealedId === record.id ? '隐藏' : '显示').onClick(() => { this.revealedId=this.revealedId === record.id ? '' : record.id; })
+        Button('复制账号').onClick(() => { this.copyValue(record.username); })
+        Button('复制密码').onClick(() => { this.copyValue(record.password); })
+      }.width('100%')
       Row({ space: 12 }) {
         Button('编辑').onClick(() => { this.editId=record.id; this.site=record.site; this.username=record.username;
           this.password=record.password; this.notes=record.notes; })
@@ -122,11 +182,18 @@ struct Index {
         Text('本地密码库 · 开发测试版').fontSize(24).fontWeight(FontWeight.Bold)
         Text(this.message).fontSize(14).fontColor('#A33A2A').width('100%')
         if (!this.ready) { Text('正在打开…') }
-        else if (!this.unlocked) {
+        else if (this.restoring) {
+          Text('恢复加密备份').fontSize(20)
+          TextInput({placeholder:this.recoveryMode ? '恢复密钥' : '备份主密码',text:this.master}).type(InputType.Password).onChange((v:string)=>{this.master=v;})
+          Button(this.recoveryMode ? '使用主密码' : '使用恢复密钥').onClick(()=>{this.recoveryMode=!this.recoveryMode;this.master='';})
+          Button('确认替换并恢复').enabled(!this.busy).onClick(()=>{AlertDialog.show({title:'替换当前密码库？',message:'当前未备份的记录将被覆盖。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认替换',action:()=>{this.restoreBackup();}}});})
+          Button('取消恢复').onClick(()=>{this.restoreData='';this.restoring=false;this.master='';})
+        } else if (!this.unlocked) {
           Text(!this.exists ? '创建密码库' : (this.recoveryMode ? '使用恢复密钥' : '解锁密码库')).fontSize(20)
           TextInput({placeholder: !this.exists ? '设置主密码，至少 10 个字符' : (this.recoveryMode ? '恢复密钥' : '主密码'), text:this.master})
             .type(InputType.Password).onChange((v: string) => { this.master=v; })
           Button(this.busy ? '处理中…' : (!this.exists ? '创建' : '解锁')).enabled(!this.busy).onClick(() => { this.authenticate(); })
+          Button('从备份恢复').enabled(!this.busy).onClick(()=>{this.selectBackup();})
           if (this.exists) { Button(this.recoveryMode ? '使用主密码' : '使用恢复密钥').enabled(!this.busy).onClick(() => { this.recoveryMode=!this.recoveryMode; this.master=''; }) }
         } else if (this.resetMode) {
           TextInput({placeholder:'输入新的主密码（至少 10 个字符）',text:this.master}).type(InputType.Password).onChange((v:string)=>{this.master=v;})
@@ -135,9 +202,10 @@ struct Index {
         } else {
           if (this.recoveryNotice.length > 0) {
             Text('请将以下恢复密钥抄写到安全位置：').fontWeight(FontWeight.Bold)
-            Text(this.recoveryNotice).textCopyOptions(CopyOptions.LocalDevice).fontSize(14)
+            Text(this.recoveryNotice).copyOption(CopyOptions.LocalDevice).fontSize(14)
             Button('已妥善记录').onClick(()=>{this.recoveryNotice='';})
           }
+          Button('导出加密备份').enabled(!this.busy).onClick(()=>{this.exportBackup();})
           Button('锁定密码库').onClick(()=>{this.lock();})
           TextInput({placeholder:'搜索网站或应用',text:this.search}).onChange((v:string)=>{this.search=v;})
           ForEach(this.entries.filter((r:VaultRecord)=>r.site.toLowerCase().includes(this.search.toLowerCase())),

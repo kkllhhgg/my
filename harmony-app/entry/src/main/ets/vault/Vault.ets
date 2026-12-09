@@ -99,6 +99,25 @@ export class Vault {
     if (!Array.isArray(records)) { throw new Error('Invalid vault'); }
     this.key = key; this.file = file; this.records = records;
   }
+  async backup(): Promise<string> {
+    if (this.key === null) { throw new Error('Locked'); }
+    const raw = await this.store.get('vault', '');
+    if (typeof raw !== 'string' || raw.length === 0) { throw new Error('No vault'); }
+    return raw;
+  }
+  async restoreBackup(raw: string, secret: string, recovery: boolean): Promise<void> {
+    if (raw.length === 0 || raw.length > 5000000) { throw new Error('Invalid backup size'); }
+    const file = JSON.parse(raw) as VaultFile;
+    if (file.version !== 1) { throw new Error('Unsupported backup'); }
+    const key = await unwrap(recovery ? file.recovery : file.password, secret);
+    try {
+      const content = stringFrom(await decrypt(key, file.data));
+      const records = JSON.parse(content) as VaultRecord[];
+      if (!Array.isArray(records)) { throw new Error('Invalid backup'); }
+      await this.saveFile(file);
+    } finally { key.fill(0); }
+    this.lock();
+  }
   async resetPassword(password: string): Promise<void> {
     if (this.key === null || this.file === null || password.length < 10) { throw new Error('Invalid password'); }
     const file = this.file;
