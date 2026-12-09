@@ -6,6 +6,7 @@ import { Vault, VaultRecord } from '../vault/Vault';
 @Entry
 @Component
 struct Index {
+  @StorageProp('privacyReady') privacyReady: boolean = false;
   @State ready: boolean = false;
   @State exists: boolean = false;
   @State unlocked: boolean = false;
@@ -206,7 +207,8 @@ struct Index {
       Column({ space: 12 }) {
         Text('本地密码库 · 开发测试版').fontSize(24).fontWeight(FontWeight.Bold)
         Text(this.message).fontSize(14).fontColor('#A33A2A').width('100%')
-        if (!this.ready) { Text('正在打开…') }
+        if (!this.privacyReady) { Text('无法启用隐私窗口，密码库已停用。请检查系统权限。') }
+        else if (!this.ready) { Text('正在打开…') }
         else if (this.restoring) {
           Text('恢复加密备份').fontSize(20)
           TextInput({placeholder:this.recoveryMode ? '恢复密钥' : '备份主密码',text:this.master}).type(InputType.Password).onChange((v:string)=>{this.master=v;})
