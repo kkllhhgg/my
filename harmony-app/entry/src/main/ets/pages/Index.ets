@@ -12,6 +12,7 @@ struct Index {
   @State exists: boolean = false;
   @State unlocked: boolean = false;
   @State busy: boolean = false;
+  @State fingerprintEnabled: boolean = false;
   @State recoveryMode: boolean = false;
   @State resetMode: boolean = false;
   @State recoveryNotice: string = '';
@@ -35,7 +36,7 @@ struct Index {
   async aboutToAppear(): Promise<void> {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('vault-background', this.onBackground);
-    try { this.vault = await Vault.open(context); this.exists = this.vault.hasVault(); this.ready = true; }
+    try { this.vault = await Vault.open(context); this.exists = this.vault.hasVault(); this.fingerprintEnabled = this.vault.hasFingerprint(); this.ready = true; }
     catch (_) { this.message = '无法打开本地存储，请重新启动应用。'; }
   }
   aboutToDisappear(): void {
@@ -49,6 +50,26 @@ struct Index {
     this.clearForm(); this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false;
   }
   clearForm(): void { this.site=''; this.username=''; this.password=''; this.notes=''; this.editId=''; }
+  async enableFingerprint(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    try { await vault.enableFingerprint(); this.fingerprintEnabled=vault.hasFingerprint();
+      if (generation!==this.generation) { vault.lock(); return; }
+      this.message='已启用指纹快捷解锁。'; }
+    catch (_) { this.message='无法启用指纹，请继续使用主密码。'; }
+    finally { this.busy=false; }
+  }
+  async unlockFingerprint(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    try { await vault.unlockFingerprint();
+      if (generation!==this.generation) { vault.lock(); this.message='应用已锁定，请重试。'; return; }
+      this.unlocked=true; this.entries=vault.records.slice(); this.recoveryNotice=await vault.pendingRecovery();
+      if (generation!==this.generation) { vault.lock(); this.recoveryNotice=''; return; }
+      this.message='指纹解锁成功。开发测试版，请勿保存真实密码。'; }
+    catch (_) { this.message='指纹不可用或验证失败，请使用主密码。'; }
+    finally { this.busy=false; }
+  }
   async selfTest(): Promise<void> {
     if (this.busy) { return; }
     this.busy = true; this.message = '正在自检系统加密接口…';
@@ -115,7 +136,7 @@ struct Index {
     try {
       await this.vault.restoreBackup(this.restoreData, this.recoveryMode ? this.master.trim() : this.master, this.recoveryMode);
       this.restoreData=''; this.restoring=false; this.master=''; this.recoveryMode=false;
-      this.exists=true; this.unlocked=false; this.entries=[];
+      this.exists=true; this.unlocked=false; this.fingerprintEnabled=false; this.entries=[];
       this.message='备份已恢复，请使用备份对应的主密码或恢复密钥解锁。';
     } catch (_) { this.message='恢复失败：备份损坏或密码不正确，原密码库未被替换。'; }
     finally { this.busy=false; }
@@ -236,6 +257,7 @@ struct Index {
             .type(InputType.Password).onChange((v: string) => { this.master=v; })
           if (!this.exists) { TextInput({placeholder:'再次输入主密码',text:this.masterConfirm}).type(InputType.Password).onChange((v:string)=>{this.masterConfirm=v;}) }
           Button(this.busy ? '处理中…' : (!this.exists ? '创建' : '解锁')).enabled(!this.busy).onClick(() => { this.authenticate(); })
+          if (this.exists && this.fingerprintEnabled) { Button('指纹解锁').enabled(!this.busy).onClick(()=>{this.unlockFingerprint();}) }
           Button('运行加密自检').enabled(!this.busy).onClick(()=>{this.selfTest();})
           Button('从备份恢复').enabled(!this.busy).onClick(()=>{this.selectBackup();})
           if (this.exists) { Button(this.recoveryMode ? '使用主密码' : '使用恢复密钥').enabled(!this.busy).onClick(() => { this.recoveryMode=!this.recoveryMode; this.master=''; }) }
@@ -250,6 +272,7 @@ struct Index {
             Text(this.recoveryNotice).copyOption(CopyOptions.LocalDevice).fontSize(14)
             Button('已妥善记录').enabled(!this.busy).onClick(()=>{this.acknowledgeRecovery();})
           }
+          Button(this.fingerprintEnabled ? '重新设置指纹解锁' : '启用指纹解锁').enabled(!this.busy).onClick(()=>{this.enableFingerprint();})
           Button('导出加密备份').enabled(!this.busy).onClick(()=>{this.exportBackup();})
           Button('锁定密码库').onClick(()=>{this.lock();})
           TextInput({placeholder:'搜索网站或应用',text:this.search}).onChange((v:string)=>{this.search=v;})

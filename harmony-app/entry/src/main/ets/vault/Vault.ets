@@ -2,6 +2,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { buffer } from '@kit.ArkTS';
+import { Fingerprint } from './Fingerprint';
 
 export interface VaultRecord {
   id: string;
@@ -75,6 +76,30 @@ export class Vault {
     return new Vault(await preferences.getPreferences(context, { name: 'encrypted-vault' }));
   }
   hasVault(): boolean { return this.store.hasSync('vault'); }
+  hasFingerprint(): boolean { return this.store.hasSync('fingerprint'); }
+  async enableFingerprint(): Promise<void> {
+    if (this.key === null) { throw new Error('Locked'); }
+    const generation=this.lockGeneration; const key=this.key.slice();
+    try {
+      const wrapped=await Fingerprint.wrap(key);
+      if (generation!==this.lockGeneration) { throw new Error('Locked'); }
+      await this.store.put('fingerprint',wrapped); await this.store.flush();
+    } finally { key.fill(0); }
+  }
+  async unlockFingerprint(): Promise<void> {
+    const raw=await this.store.get('fingerprint','');
+    if (typeof raw !== 'string' || raw.length===0) { throw new Error('Fingerprint not configured'); }
+    const key=await Fingerprint.unwrap(raw);
+    try {
+      const vaultRaw=await this.store.get('vault','');
+      if (typeof vaultRaw !== 'string' || vaultRaw.length===0) { throw new Error('No vault'); }
+      const file=JSON.parse(vaultRaw) as VaultFile;
+      if (file.version!==1) { throw new Error('Unsupported vault'); }
+      const records=JSON.parse(stringFrom(await decrypt(key,file.data))) as VaultRecord[];
+      if (!Array.isArray(records)) { throw new Error('Invalid vault'); }
+      this.key=key.slice(); this.file=file; this.records=records;
+    } finally { key.fill(0); }
+  }
   private async saveFile(file: VaultFile): Promise<void> {
     await this.store.put('vault', JSON.stringify(file));
     await this.store.flush();
@@ -126,6 +151,7 @@ export class Vault {
       const records = JSON.parse(content) as VaultRecord[];
       if (!Array.isArray(records)) { throw new Error('Invalid backup'); }
       await this.saveFile(file);
+      await this.store.delete('fingerprint'); await this.store.flush();
     } finally { key.fill(0); }
     this.lock();
   }
