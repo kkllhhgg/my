@@ -68,6 +68,7 @@ export class Vault {
   private store: preferences.Preferences;
   private file: VaultFile | null = null;
   private key: Uint8Array | null = null;
+  private lockGeneration: number = 0;
   records: VaultRecord[] = [];
   private constructor(store: preferences.Preferences) { this.store = store; }
   static async open(context: common.Context): Promise<Vault> {
@@ -130,19 +131,29 @@ export class Vault {
   }
   async resetPassword(password: string): Promise<void> {
     if (this.key === null || this.file === null || password.length < 10) { throw new Error('Invalid password'); }
-    const file = this.file;
-    const newPassword = await wrap(this.key, password);
-    const updated: VaultFile = { version: 1, password: newPassword, recovery: file.recovery, data: file.data, pendingRecovery: file.pendingRecovery };
-    await this.saveFile(updated); this.file = updated;
+    const file = this.file; const generation = this.lockGeneration;
+    const key = this.key.slice();
+    try {
+      const newPassword = await wrap(key, password);
+      if (generation !== this.lockGeneration) { throw new Error('Locked'); }
+      const updated: VaultFile = { version: 1, password: newPassword, recovery: file.recovery, data: file.data, pendingRecovery: file.pendingRecovery };
+      await this.saveFile(updated); this.file = updated;
+    } finally { key.fill(0); }
   }
   async save(records: VaultRecord[]): Promise<void> {
     if (this.key === null || this.file === null) { throw new Error('Locked'); }
-    const file = this.file;
-    const updated: VaultFile = { version: 1, password: file.password, recovery: file.recovery,
-      data: await encrypt(this.key, bytes(JSON.stringify(records))), pendingRecovery: file.pendingRecovery };
-    await this.saveFile(updated); this.file = updated; this.records = records;
+    const file = this.file; const generation = this.lockGeneration;
+    const key = this.key.slice();
+    try {
+      const data = await encrypt(key, bytes(JSON.stringify(records)));
+      if (generation !== this.lockGeneration) { throw new Error('Locked'); }
+      const updated: VaultFile = { version: 1, password: file.password, recovery: file.recovery,
+        data: data, pendingRecovery: file.pendingRecovery };
+      await this.saveFile(updated); this.file = updated; this.records = records;
+    } finally { key.fill(0); }
   }
   lock(): void {
+    this.lockGeneration++;
     if (this.key !== null) { this.key.fill(0); }
     this.key = null; this.file = null; this.records = [];
   }
