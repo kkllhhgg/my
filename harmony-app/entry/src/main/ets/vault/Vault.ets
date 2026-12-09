@@ -12,7 +12,7 @@ export interface VaultRecord {
 }
 interface Box { nonce: string; ciphertext: string; tag: string; }
 interface Wrapped { salt: string; box: Box; }
-interface VaultFile { version: number; password: Wrapped; recovery: Wrapped; data: Box; }
+interface VaultFile { version: number; password: Wrapped; recovery: Wrapped; data: Box; pendingRecovery?: Box; }
 
 const ITERATIONS: number = 600000;
 function hex(data: Uint8Array): string {
@@ -83,7 +83,7 @@ export class Vault {
     const recovery = hex(random(32));
     const key = random(32);
     const file: VaultFile = { version: 1, password: await wrap(key, password), recovery: await wrap(key, recovery),
-      data: await encrypt(key, bytes('[]')) };
+      data: await encrypt(key, bytes('[]')), pendingRecovery: await encrypt(key, bytes(recovery)) };
     await this.saveFile(file);
     this.file = file; this.key = key; this.records = [];
     return recovery;
@@ -98,6 +98,16 @@ export class Vault {
     const records = JSON.parse(content) as VaultRecord[];
     if (!Array.isArray(records)) { throw new Error('Invalid vault'); }
     this.key = key; this.file = file; this.records = records;
+  }
+  async pendingRecovery(): Promise<string> {
+    if (this.key === null || this.file === null || this.file.pendingRecovery === undefined) { return ''; }
+    return stringFrom(await decrypt(this.key, this.file.pendingRecovery));
+  }
+  async acknowledgeRecovery(): Promise<void> {
+    if (this.key === null || this.file === null) { throw new Error('Locked'); }
+    const f = this.file;
+    const updated: VaultFile = { version: 1, password: f.password, recovery: f.recovery, data: f.data };
+    await this.saveFile(updated); this.file = updated;
   }
   async backup(): Promise<string> {
     if (this.key === null) { throw new Error('Locked'); }
@@ -122,19 +132,37 @@ export class Vault {
     if (this.key === null || this.file === null || password.length < 10) { throw new Error('Invalid password'); }
     const file = this.file;
     const newPassword = await wrap(this.key, password);
-    const updated: VaultFile = { version: 1, password: newPassword, recovery: file.recovery, data: file.data };
+    const updated: VaultFile = { version: 1, password: newPassword, recovery: file.recovery, data: file.data, pendingRecovery: file.pendingRecovery };
     await this.saveFile(updated); this.file = updated;
   }
   async save(records: VaultRecord[]): Promise<void> {
     if (this.key === null || this.file === null) { throw new Error('Locked'); }
     const file = this.file;
     const updated: VaultFile = { version: 1, password: file.password, recovery: file.recovery,
-      data: await encrypt(this.key, bytes(JSON.stringify(records))) };
+      data: await encrypt(this.key, bytes(JSON.stringify(records))), pendingRecovery: file.pendingRecovery };
     await this.saveFile(updated); this.file = updated; this.records = records;
   }
   lock(): void {
     if (this.key !== null) { this.key.fill(0); }
     this.key = null; this.file = null; this.records = [];
+  }
+  static async selfTest(): Promise<void> {
+    const vector: cryptoFramework.PBKDF2Spec = { algName: 'PBKDF2', password: 'password',
+      salt: new Uint8Array([115,97,108,116]), iterations: 1, keySize: 32 };
+    const derived = await cryptoFramework.createKdf('PBKDF2|SHA256').generateSecret(vector);
+    if (hex(derived.data) !== '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b') {
+      throw new Error('KDF self-test failed');
+    }
+    const key = random(32);
+    const data = bytes('test-data');
+    const box = await encrypt(key, data);
+    const recovered = await decrypt(key, box);
+    if (hex(recovered) !== hex(data)) { throw new Error('Cipher self-test failed'); }
+    box.tag = (box.tag.substring(0, 1) === '0' ? '1' : '0') + box.tag.substring(1);
+    let rejected: boolean = false;
+    try { await decrypt(key, box); } catch (_) { rejected = true; }
+    key.fill(0);
+    if (!rejected) { throw new Error('Cipher tag self-test failed'); }
   }
   static generateSecret(): string { return hex(random(24)); }
   static newId(): string { return hex(random(16)); }

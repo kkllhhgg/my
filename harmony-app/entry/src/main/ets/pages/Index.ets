@@ -16,6 +16,7 @@ struct Index {
   @State restoreData: string = '';
   @State restoring: boolean = false;
   @State master: string = '';
+  @State masterConfirm: string = '';
   @State search: string = '';
   @State site: string = '';
   @State username: string = '';
@@ -42,10 +43,17 @@ struct Index {
   lock(): void {
     this.generation++;
     if (this.vault !== null) { this.vault.lock(); }
-    this.unlocked = false; this.master = ''; this.entries = []; this.search = '';
+    this.unlocked = false; this.master = ''; this.masterConfirm = ''; this.entries = []; this.search = '';
     this.clearForm(); this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false;
   }
   clearForm(): void { this.site=''; this.username=''; this.password=''; this.notes=''; this.editId=''; }
+  async selfTest(): Promise<void> {
+    if (this.busy) { return; }
+    this.busy = true; this.message = '正在自检系统加密接口…';
+    try { await Vault.selfTest(); this.message = '自检通过；本开发版仍需完整真机测试和安全审查。'; }
+    catch (_) { this.message = '加密自检失败，请勿使用本应用保存密码。'; }
+    finally { this.busy = false; }
+  }
   async copyValue(value: string): Promise<void> {
     try {
       const board = pasteboard.getSystemPasteboard();
@@ -100,6 +108,7 @@ struct Index {
     if (this.vault === null || this.busy) { return; }
     const vault = this.vault;
     const generation = this.generation;
+    if (!this.exists && (this.master.length < 10 || this.master !== this.masterConfirm)) { this.message = '主密码至少 10 个字符，两次输入必须一致。'; return; }
     this.busy = true;
     try {
       if (!this.exists) {
@@ -113,20 +122,30 @@ struct Index {
         await vault.unlock(this.recoveryMode ? this.master.trim() : this.master, this.recoveryMode);
         if (generation !== this.generation) { vault.lock(); return; }
         this.unlocked = true; this.entries = vault.records.slice();
+        this.recoveryNotice = await vault.pendingRecovery();
+        if (generation !== this.generation) { vault.lock(); this.recoveryNotice=''; return; }
         this.resetMode = this.recoveryMode; this.recoveryMode = false;
         this.message = this.resetMode ? '请输入新主密码并重设。' : '已解锁。开发测试版，请勿保存真实密码。';
       }
-      this.master = '';
+      this.master = ''; this.masterConfirm = '';
     } catch (_) { this.message = this.exists ? '解锁失败：密码或恢复密钥不正确，或数据损坏。' : '创建失败：主密码至少需要 10 个字符。'; }
     finally { this.busy = false; }
   }
+  async acknowledgeRecovery(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    this.busy = true;
+    try { await this.vault.acknowledgeRecovery(); this.recoveryNotice=''; }
+    catch (_) { this.message='确认失败，请重新解锁后再试。'; }
+    finally { this.busy=false; }
+  }
   async resetPassword(): Promise<void> {
     if (this.vault === null || this.busy) { return; }
+    if (this.master.length < 10 || this.master !== this.masterConfirm) { this.message='主密码至少 10 个字符，两次输入必须一致。'; return; }
     const generation = this.generation; this.busy = true;
     try {
       await this.vault.resetPassword(this.master);
       if (generation !== this.generation) { this.vault.lock(); return; }
-      this.master=''; this.resetMode=false; this.message='主密码已重设。';
+      this.master=''; this.masterConfirm=''; this.resetMode=false; this.message='主密码已重设。';
     } catch (_) { this.message='重设失败：主密码至少需要 10 个字符。'; }
     finally { this.busy=false; }
   }
@@ -146,9 +165,15 @@ struct Index {
     if (this.editId.length > 0) { this.saveEntry(this.editId); return; }
     const matches = this.entries.filter((r: VaultRecord) => r.site.toLowerCase() === this.site.trim().toLowerCase());
     if (matches.length === 0) { this.saveEntry(''); return; }
-    AlertDialog.show({ title: '发现相同网站或应用', message: '新增会保留已有记录；如需替换，请先点击对应记录的“编辑”。',
-      primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '新增记录', action: () => { this.saveEntry(''); } } });
+    let choices: AlertDialogButtonOptions[] = [
+      { value: '取消', action: () => {} },
+      { value: '新增记录', action: () => { this.saveEntry(''); } }
+    ];
+    matches.forEach((item: VaultRecord) => {
+      choices.push({ value: '替换：' + (item.username.length > 0 ? item.username : '无账号') ,
+        action: () => { this.saveEntry(item.id); } });
+    });
+    AlertDialog.show({ title: '发现相同网站或应用', message: '选择新增记录、替换指定账号，或取消。', buttons: choices });
   }
   async deleteEntry(id: string): Promise<void> {
     if (this.vault === null || this.busy) { return; }
@@ -192,18 +217,21 @@ struct Index {
           Text(!this.exists ? '创建密码库' : (this.recoveryMode ? '使用恢复密钥' : '解锁密码库')).fontSize(20)
           TextInput({placeholder: !this.exists ? '设置主密码，至少 10 个字符' : (this.recoveryMode ? '恢复密钥' : '主密码'), text:this.master})
             .type(InputType.Password).onChange((v: string) => { this.master=v; })
+          if (!this.exists) { TextInput({placeholder:'再次输入主密码',text:this.masterConfirm}).type(InputType.Password).onChange((v:string)=>{this.masterConfirm=v;}) }
           Button(this.busy ? '处理中…' : (!this.exists ? '创建' : '解锁')).enabled(!this.busy).onClick(() => { this.authenticate(); })
+          Button('运行加密自检').enabled(!this.busy).onClick(()=>{this.selfTest();})
           Button('从备份恢复').enabled(!this.busy).onClick(()=>{this.selectBackup();})
           if (this.exists) { Button(this.recoveryMode ? '使用主密码' : '使用恢复密钥').enabled(!this.busy).onClick(() => { this.recoveryMode=!this.recoveryMode; this.master=''; }) }
         } else if (this.resetMode) {
           TextInput({placeholder:'输入新的主密码（至少 10 个字符）',text:this.master}).type(InputType.Password).onChange((v:string)=>{this.master=v;})
+          TextInput({placeholder:'再次输入新主密码',text:this.masterConfirm}).type(InputType.Password).onChange((v:string)=>{this.masterConfirm=v;})
           Button('重设主密码').enabled(!this.busy).onClick(()=>{this.resetPassword();})
           Button('锁定').onClick(()=>{this.lock();})
         } else {
           if (this.recoveryNotice.length > 0) {
             Text('请将以下恢复密钥抄写到安全位置：').fontWeight(FontWeight.Bold)
             Text(this.recoveryNotice).copyOption(CopyOptions.LocalDevice).fontSize(14)
-            Button('已妥善记录').onClick(()=>{this.recoveryNotice='';})
+            Button('已妥善记录').enabled(!this.busy).onClick(()=>{this.acknowledgeRecovery();})
           }
           Button('导出加密备份').enabled(!this.busy).onClick(()=>{this.exportBackup();})
           Button('锁定密码库').onClick(()=>{this.lock();})
