@@ -216,6 +216,17 @@ struct Index {
     } catch (_) { this.message = this.exists ? '解锁失败：密码或恢复密钥不正确，或数据损坏。' : '创建失败：主密码至少需要 10 个字符。'; }
     finally { this.busy = false; }
   }
+  async regenerateRecovery(): Promise<void> {
+    if (this.vault===null || this.busy || !this.masterEnabled) { return; }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    try {
+      const recovery=await vault.regenerateRecovery();
+      if (generation!==this.generation) { vault.lock(); return; }
+      this.recoveryNotice=recovery;
+      this.message='请离线保存新恢复密钥，旧密钥不再解锁当前密码库。';
+    } catch (_) { this.message='生成恢复密钥失败，请重试。'; }
+    finally { this.busy=false; }
+  }
   async acknowledgeRecovery(): Promise<void> {
     if (this.vault === null || this.busy) { return; }
     this.busy = true;
@@ -338,6 +349,11 @@ struct Index {
             Button('测试本机模式').enabled(!this.busy).onClick(()=>{this.localModeSelfTest();})
             Text(this.masterEnabled ? '主密码：已设置' : '主密码：未设置').width('100%')
             Button(this.masterEnabled ? '修改主密码' : '设置主密码').onClick(()=>{this.master=''; this.masterConfirm=''; this.resetMode=true;})
+            if (this.masterEnabled) {
+              Button('生成新的恢复密钥').enabled(!this.busy).onClick(()=>{AlertDialog.show({title:'生成新恢复密钥？',
+                message:'旧密钥将不能解锁当前密码库；以前导出的备份仍需要它原来的密码或恢复密钥。',
+                primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'继续',action:()=>{this.regenerateRecovery();}}});})
+            }
             Text(this.fingerprintEnabled ? '指纹解锁：已开启' : '指纹解锁：未开启').width('100%')
             if (this.fingerprintEnabled) {
               Button('关闭指纹解锁').enabled(!this.busy).onClick(()=>{this.disableFingerprint();})

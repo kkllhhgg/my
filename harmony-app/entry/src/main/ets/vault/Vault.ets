@@ -173,6 +173,18 @@ export class Vault {
     if (!Array.isArray(records)) { throw new Error('Invalid vault'); }
     this.key = key; this.file = file; this.records = records;
   }
+  async regenerateRecovery(): Promise<string> {
+    if (this.key===null || this.file===null || this.file.deviceWrapped!==undefined) { throw new Error('Master password required'); }
+    const file=this.file; const key=this.key.slice(); const generation=this.lockGeneration;
+    try {
+      const recovery=hex(random(32));
+      const updated:VaultFile={version:1,password:file.password,recovery:await wrap(key,recovery),
+        data:file.data,pendingRecovery:await encrypt(key,bytes(recovery))};
+      if (generation!==this.lockGeneration) { throw new Error('Locked'); }
+      await this.saveFile(updated); this.file=updated;
+      return recovery;
+    } finally { key.fill(0); }
+  }
   async pendingRecovery(): Promise<string> {
     if (this.key === null || this.file === null || this.file.pendingRecovery === undefined) { return ''; }
     return stringFrom(await decrypt(this.key, this.file.pendingRecovery));
