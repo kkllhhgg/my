@@ -70,6 +70,14 @@ struct Index {
     catch (_) { this.message='指纹不可用或验证失败，请使用主密码。'; }
     finally { this.busy=false; }
   }
+  async recoverySelfTest(): Promise<void> {
+    if (this.busy) { return; }
+    this.busy = true; this.message='正在使用独立临时测试库验证恢复功能…';
+    try { await Vault.recoverySelfTest(getContext(this) as common.UIAbilityContext);
+      this.message='恢复功能自检通过；现有密码库未改变。'; }
+    catch (_) { this.message='恢复功能自检失败；现有密码库未改变。'; }
+    finally { this.busy=false; }
+  }
   async selfTest(): Promise<void> {
     if (this.busy) { return; }
     this.busy = true; this.message = '正在自检系统加密接口…';
@@ -259,6 +267,7 @@ struct Index {
           Button(this.busy ? '处理中…' : (!this.exists ? '创建' : '解锁')).enabled(!this.busy).onClick(() => { this.authenticate(); })
           if (this.exists && this.fingerprintEnabled) { Button('指纹解锁').enabled(!this.busy).onClick(()=>{this.unlockFingerprint();}) }
           Button('运行加密自检').enabled(!this.busy).onClick(()=>{this.selfTest();})
+          Button('运行恢复功能自检').enabled(!this.busy).onClick(()=>{this.recoverySelfTest();})
           Button('从备份恢复').enabled(!this.busy).onClick(()=>{this.selectBackup();})
           if (this.exists) { Button(this.recoveryMode ? '使用主密码' : '使用恢复密钥').enabled(!this.busy).onClick(() => { this.recoveryMode=!this.recoveryMode; this.master=''; }) }
         } else if (this.resetMode) {

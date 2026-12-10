@@ -183,6 +183,33 @@ export class Vault {
     if (this.key !== null) { this.key.fill(0); }
     this.key = null; this.file = null; this.records = [];
   }
+  static async recoverySelfTest(context: common.Context): Promise<void> {
+    const name = 'recovery-test-' + hex(random(16));
+    const store = await preferences.getPreferences(context, { name: name });
+    const vault = new Vault(store);
+    try {
+      const recovery = await vault.create('temporary-master-123');
+      const record: VaultRecord = { id:'synthetic', site:'example.test', username:'test', password:'not-a-real-password', notes:'' };
+      await vault.save([record]);
+      const backup = await vault.backup();
+      vault.lock();
+      let rejected: boolean = false;
+      try { await vault.unlock('incorrect-recovery', true); } catch (_) { rejected = true; }
+      if (!rejected) { throw new Error('Wrong recovery key accepted'); }
+      await vault.unlock(recovery, true);
+      if (vault.records.length !== 1 || vault.records[0].id !== 'synthetic') { throw new Error('Recovery record mismatch'); }
+      await vault.resetPassword('temporary-replacement-456');
+      vault.lock();
+      await vault.unlock('temporary-replacement-456');
+      if (vault.records.length !== 1 || vault.records[0].id !== 'synthetic') { throw new Error('Reset password failed'); }
+      await vault.restoreBackup(backup, recovery, true);
+      await vault.unlock('temporary-master-123');
+      if (vault.records.length !== 1 || vault.records[0].id !== 'synthetic') { throw new Error('Backup restore failed'); }
+    } finally {
+      vault.lock();
+      await preferences.deletePreferences(context, { name: name });
+    }
+  }
   static async selfTest(): Promise<void> {
     const vector: cryptoFramework.PBKDF2Spec = { algName: 'PBKDF2', password: 'password',
       salt: new Uint8Array([115,97,108,116]), iterations: 1, keySize: 32 };
