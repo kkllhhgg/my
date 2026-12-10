@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { buffer } from '@kit.ArkTS';
 import { Fingerprint } from './Fingerprint';
+import { DeviceKey } from './DeviceKey';
 
 export interface VaultRecord {
   id: string;
@@ -13,7 +14,7 @@ export interface VaultRecord {
 }
 interface Box { nonce: string; ciphertext: string; tag: string; }
 interface Wrapped { salt: string; box: Box; }
-interface VaultFile { version: number; password: Wrapped; recovery: Wrapped; data: Box; pendingRecovery?: Box; }
+interface VaultFile { version: number; password: Wrapped; recovery: Wrapped; data: Box; pendingRecovery?: Box; deviceWrapped?: string; }
 
 const ITERATIONS: number = 600000;
 function hex(data: Uint8Array): string {
@@ -76,6 +77,53 @@ export class Vault {
     return new Vault(await preferences.getPreferences(context, { name: 'encrypted-vault' }));
   }
   hasVault(): boolean { return this.store.hasSync('vault'); }
+  hasMaster(): boolean {
+    const raw=this.store.getSync('vault','');
+    if (typeof raw !== 'string' || raw.length===0) { return false; }
+    const file=JSON.parse(raw) as VaultFile;
+    if (file.version!==1) { throw new Error('Unsupported vault'); }
+    return file.deviceWrapped === undefined;
+  }
+  async createLocal(): Promise<void> {
+    if (this.hasVault()) { throw new Error('Vault already exists'); }
+    const key=random(32);
+    try {
+      const none: Wrapped={salt:'',box:{nonce:'',ciphertext:'',tag:''}};
+      const file: VaultFile={version:1,password:none,recovery:none,data:await encrypt(key,bytes('[]')),
+        deviceWrapped:await DeviceKey.wrap(key)};
+      await this.saveFile(file); this.file=file; this.key=key.slice(); this.records=[];
+    } finally { key.fill(0); }
+  }
+  async unlockLocal(): Promise<void> {
+    const raw=await this.store.get('vault','');
+    if (typeof raw !== 'string' || raw.length===0) { throw new Error('No vault'); }
+    const file=JSON.parse(raw) as VaultFile;
+    if (file.version!==1 || file.deviceWrapped===undefined) { throw new Error('Master password required'); }
+    const key=await DeviceKey.unwrap(file.deviceWrapped);
+    try {
+      const records=JSON.parse(stringFrom(await decrypt(key,file.data))) as VaultRecord[];
+      if (!Array.isArray(records)) { throw new Error('Invalid vault'); }
+      this.file=file; this.key=key.slice(); this.records=records;
+    } finally { key.fill(0); }
+  }
+  async setMaster(password: string): Promise<string> {
+    if (this.file===null || this.key===null || password.length<10) { throw new Error('Invalid setup'); }
+    if (this.file.deviceWrapped===undefined) { throw new Error('Master already set'); }
+    const file=this.file; const key=this.key.slice(); const generation=this.lockGeneration;
+    try {
+      const recovery=hex(random(32));
+      const updated:VaultFile={version:1,password:await wrap(key,password),recovery:await wrap(key,recovery),
+        data:file.data,pendingRecovery:await encrypt(key,bytes(recovery))};
+      if (generation!==this.lockGeneration) { throw new Error('Locked'); }
+      await this.saveFile(updated); this.file=updated;
+      return recovery;
+    } finally { key.fill(0); }
+  }
+  async disableFingerprint(): Promise<void> {
+    if (this.key===null) { throw new Error('Locked'); }
+    await this.store.delete('fingerprint'); await this.store.flush();
+    await Fingerprint.clear();
+  }
   hasFingerprint(): boolean { return this.store.hasSync('fingerprint'); }
   async enableFingerprint(): Promise<void> {
     if (this.key === null) { throw new Error('Locked'); }
@@ -136,7 +184,8 @@ export class Vault {
     await this.saveFile(updated); this.file = updated;
   }
   async backup(): Promise<string> {
-    if (this.key === null) { throw new Error('Locked'); }
+    if (this.key === null || this.file === null) { throw new Error('Locked'); }
+    if (this.file.deviceWrapped !== undefined) { throw new Error('Set a master password before exporting a portable backup'); }
     const raw = await this.store.get('vault', '');
     if (typeof raw !== 'string' || raw.length === 0) { throw new Error('No vault'); }
     return raw;
@@ -174,7 +223,7 @@ export class Vault {
       const data = await encrypt(key, bytes(JSON.stringify(records)));
       if (generation !== this.lockGeneration) { throw new Error('Locked'); }
       const updated: VaultFile = { version: 1, password: file.password, recovery: file.recovery,
-        data: data, pendingRecovery: file.pendingRecovery };
+        data: data, pendingRecovery: file.pendingRecovery, deviceWrapped: file.deviceWrapped };
       await this.saveFile(updated); this.file = updated; this.records = records;
     } finally { key.fill(0); }
   }
@@ -182,6 +231,26 @@ export class Vault {
     this.lockGeneration++;
     if (this.key !== null) { this.key.fill(0); }
     this.key = null; this.file = null; this.records = [];
+  }
+  static async localModeSelfTest(context: common.Context): Promise<void> {
+    const name='local-mode-test-' + hex(random(16));
+    const store=await preferences.getPreferences(context,{name:name});
+    const vault=new Vault(store);
+    try {
+      await vault.createLocal();
+      if (vault.hasMaster()) { throw new Error('Unexpected master password'); }
+      const record:VaultRecord={id:'synthetic',site:'example.test',username:'test',password:'not-real',notes:''};
+      await vault.save([record]); vault.lock(); await vault.unlockLocal();
+      if (vault.records.length!==1 || vault.records[0].id!=='synthetic') { throw new Error('Local reopen failed'); }
+      const recovery=await vault.setMaster('temporary-master-123');
+      if (!vault.hasMaster()) { throw new Error('Master not enabled'); }
+      vault.lock();
+      let localRejected:boolean=false;
+      try { await vault.unlockLocal(); } catch (_) { localRejected=true; }
+      if (!localRejected) { throw new Error('Local bypass still enabled'); }
+      await vault.unlock(recovery,true);
+      if (vault.records.length!==1 || vault.records[0].id!=='synthetic') { throw new Error('Recovery failed'); }
+    } finally { vault.lock(); await preferences.deletePreferences(context,{name:name}); }
   }
   static async recoverySelfTest(context: common.Context): Promise<void> {
     const name = 'recovery-test-' + hex(random(16));

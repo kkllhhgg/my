@@ -2,6 +2,7 @@ import { UIAbility } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 
 export default class EntryAbility extends UIAbility {
+  onForeground(): void { this.context.eventHub.emit('vault-foreground'); }
   onBackground(): void { this.context.eventHub.emit('vault-background'); }
   onWindowStageCreate(stage: window.WindowStage): void {
     AppStorage.setOrCreate<boolean>('privacyReady', false);

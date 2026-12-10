@@ -37,6 +37,9 @@ function authenticate(challenge: Uint8Array): Promise<Uint8Array> {
   });
 }
 export class Fingerprint {
+  static async clear(): Promise<void> {
+    try { await huks.deleteKeyItem(ALIAS,{properties:[]}); } catch (_) {}
+  }
   static async wrap(dataKey: Uint8Array): Promise<string> {
     const empty: huks.HuksOptions = { properties: [] };
     try { await huks.deleteKeyItem(ALIAS,empty); } catch (_) {}

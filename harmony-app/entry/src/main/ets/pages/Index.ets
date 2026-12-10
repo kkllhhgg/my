@@ -13,6 +13,8 @@ struct Index {
   @State unlocked: boolean = false;
   @State busy: boolean = false;
   @State fingerprintEnabled: boolean = false;
+  @State masterEnabled: boolean = false;
+  @State settingsOpen: boolean = false;
   @State recoveryMode: boolean = false;
   @State resetMode: boolean = false;
   @State recoveryNotice: string = '';
@@ -32,22 +34,50 @@ struct Index {
   private vault: Vault | null = null;
   private generation: number = 0;
   private onBackground = (): void => { this.lock(); };
+  private onForeground = (): void => { this.openLocalVault(false); };
 
   async aboutToAppear(): Promise<void> {
     const context = getContext(this) as common.UIAbilityContext;
     context.eventHub.on('vault-background', this.onBackground);
-    try { this.vault = await Vault.open(context); this.exists = this.vault.hasVault(); this.fingerprintEnabled = this.vault.hasFingerprint(); this.ready = true; }
-    catch (_) { this.message = '无法打开本地存储，请重新启动应用。'; }
+    context.eventHub.on('vault-foreground', this.onForeground);
+    try {
+      this.vault = await Vault.open(context); this.exists = this.vault.hasVault();
+      this.fingerprintEnabled = this.vault.hasFingerprint();
+      this.masterEnabled = this.exists && this.vault.hasMaster();
+      this.ready = true;
+      if (!this.masterEnabled) { await this.openLocalVault(true); }
+    } catch (_) { this.message = '无法打开本地存储，请重新启动应用。'; }
   }
   aboutToDisappear(): void {
     (getContext(this) as common.UIAbilityContext).eventHub.off('vault-background', this.onBackground);
+    (getContext(this) as common.UIAbilityContext).eventHub.off('vault-foreground', this.onForeground);
     this.lock();
   }
   lock(): void {
     this.generation++;
     if (this.vault !== null) { this.vault.lock(); }
     this.unlocked = false; this.master = ''; this.masterConfirm = ''; this.entries = []; this.search = '';
-    this.clearForm(); this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false;
+    this.clearForm(); this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false; this.settingsOpen = false;
+  }
+  async openLocalVault(createIfMissing: boolean): Promise<void> {
+    if (this.vault===null || this.busy || this.masterEnabled || this.unlocked) { return; }
+    if (!this.exists && !createIfMissing) { return; }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    try {
+      if (!this.exists) { await vault.createLocal(); this.exists=true; }
+      else { await vault.unlockLocal(); }
+      if (generation!==this.generation) { vault.lock(); return; }
+      this.entries=vault.records.slice(); this.unlocked=true;
+      this.message='未设置主密码；数据仅能在本机解密。';
+    } catch (_) { this.message='无法打开本机密码库，请不要卸载应用。'; }
+    finally { this.busy=false; }
+  }
+  async disableFingerprint(): Promise<void> {
+    if (this.vault===null || this.busy) { return; }
+    this.busy=true;
+    try { await this.vault.disableFingerprint(); this.fingerprintEnabled=false; this.message='指纹解锁已关闭。'; }
+    catch (_) { this.message='关闭指纹失败，请重试。'; }
+    finally { this.busy=false; }
   }
   clearForm(): void { this.site=''; this.username=''; this.password=''; this.notes=''; this.editId=''; }
   async enableFingerprint(): Promise<void> {
@@ -68,6 +98,15 @@ struct Index {
       if (generation!==this.generation) { vault.lock(); this.recoveryNotice=''; return; }
       this.message='指纹解锁成功。开发测试版，请勿保存真实密码。'; }
     catch (_) { this.message='指纹不可用或验证失败，请使用主密码。'; }
+    finally { this.busy=false; }
+  }
+  async localModeSelfTest(): Promise<void> {
+    if (this.busy) { return; }
+    this.busy=true; this.message='正在使用独立临时库测试本机模式…';
+    try { await Vault.localModeSelfTest(getContext(this) as common.UIAbilityContext);
+      this.message='本机模式与设置主密码自检通过；现有密码库未改变。'; }
+    catch (error) { console.error('Local mode self-test failed: ' + (error as BusinessError).code);
+      this.message='本机模式自检失败；现有密码库未改变。'; }
     finally { this.busy=false; }
   }
   async recoverySelfTest(): Promise<void> {
@@ -101,6 +140,7 @@ struct Index {
   async exportBackup(): Promise<void> {
     if (this.vault === null || this.busy) { return; }
     try {
+      if (!this.masterEnabled) { this.message='请先在设置中设置主密码，再导出可恢复的加密备份。'; return; }
       const content = await this.vault.backup();
       const opts = new picker.DocumentSaveOptions(); opts.newFileNames = ['password-vault-backup.json'];
       const doc = new picker.DocumentViewPicker(getContext(this) as common.UIAbilityContext);
@@ -144,7 +184,7 @@ struct Index {
     try {
       await this.vault.restoreBackup(this.restoreData, this.recoveryMode ? this.master.trim() : this.master, this.recoveryMode);
       this.restoreData=''; this.restoring=false; this.master=''; this.recoveryMode=false;
-      this.exists=true; this.unlocked=false; this.fingerprintEnabled=false; this.entries=[];
+      this.exists=true; this.unlocked=false; this.masterEnabled=true; this.fingerprintEnabled=false; this.entries=[];
       this.message='备份已恢复，请使用备份对应的主密码或恢复密钥解锁。';
     } catch (_) { this.message='恢复失败：备份损坏或密码不正确，原密码库未被替换。'; }
     finally { this.busy=false; }
@@ -188,9 +228,17 @@ struct Index {
     if (this.master.length < 10 || this.master !== this.masterConfirm) { this.message='主密码至少 10 个字符，两次输入必须一致。'; return; }
     const generation = this.generation; this.busy = true;
     try {
-      await this.vault.resetPassword(this.master);
-      if (generation !== this.generation) { this.vault.lock(); return; }
-      this.master=''; this.masterConfirm=''; this.resetMode=false; this.message='主密码已重设。';
+      if (!this.masterEnabled) {
+        const recovery=await this.vault.setMaster(this.master);
+        this.masterEnabled=true;
+        if (generation !== this.generation) { this.vault.lock(); return; }
+        this.recoveryNotice=recovery; this.message='请离线保存恢复密钥。';
+      } else {
+        await this.vault.resetPassword(this.master);
+        if (generation !== this.generation) { this.vault.lock(); return; }
+        this.message='主密码已更新。';
+      }
+      this.master=''; this.masterConfirm=''; this.resetMode=false;
     } catch (_) { this.message='重设失败：主密码至少需要 10 个字符。'; }
     finally { this.busy=false; }
   }
@@ -273,17 +321,34 @@ struct Index {
         } else if (this.resetMode) {
           TextInput({placeholder:'输入新的主密码（至少 10 个字符）',text:this.master}).type(InputType.Password).onChange((v:string)=>{this.master=v;})
           TextInput({placeholder:'再次输入新主密码',text:this.masterConfirm}).type(InputType.Password).onChange((v:string)=>{this.masterConfirm=v;})
-          Button('重设主密码').enabled(!this.busy).onClick(()=>{this.resetPassword();})
-          Button('锁定').onClick(()=>{this.lock();})
+          Button(this.masterEnabled ? '更新主密码' : '设置主密码').enabled(!this.busy).onClick(()=>{this.resetPassword();})
+          Button('取消').onClick(()=>{this.master='';this.masterConfirm='';this.resetMode=false;})
         } else {
           if (this.recoveryNotice.length > 0) {
             Text('请将以下恢复密钥抄写到安全位置：').fontWeight(FontWeight.Bold)
             Text(this.recoveryNotice).copyOption(CopyOptions.LocalDevice).fontSize(14)
             Button('已妥善记录').enabled(!this.busy).onClick(()=>{this.acknowledgeRecovery();})
           }
-          Button(this.fingerprintEnabled ? '重新设置指纹解锁' : '启用指纹解锁').enabled(!this.busy).onClick(()=>{this.enableFingerprint();})
-          Button('导出加密备份').enabled(!this.busy).onClick(()=>{this.exportBackup();})
-          Button('锁定密码库').onClick(()=>{this.lock();})
+          Row({space:12}) {
+            Button(this.settingsOpen ? '返回密码库' : '设置').onClick(()=>{this.settingsOpen=!this.settingsOpen;})
+            if (this.masterEnabled) { Button('锁定密码库').onClick(()=>{this.lock();}) }
+          }
+          if (this.settingsOpen) {
+            Text('安全设置').fontSize(20)
+            Button('测试本机模式').enabled(!this.busy).onClick(()=>{this.localModeSelfTest();})
+            Text(this.masterEnabled ? '主密码：已设置' : '主密码：未设置').width('100%')
+            Button(this.masterEnabled ? '修改主密码' : '设置主密码').onClick(()=>{this.master=''; this.masterConfirm=''; this.resetMode=true;})
+            Text(this.fingerprintEnabled ? '指纹解锁：已开启' : '指纹解锁：未开启').width('100%')
+            if (this.fingerprintEnabled) {
+              Button('关闭指纹解锁').enabled(!this.busy).onClick(()=>{this.disableFingerprint();})
+            } else {
+              Button('启用指纹解锁').enabled(!this.busy && this.masterEnabled).onClick(()=>{this.enableFingerprint();})
+              if (!this.masterEnabled) { Text('先设置主密码，才能开启指纹解锁。').fontSize(14) }
+            }
+            Button('导出加密备份').enabled(!this.busy).onClick(()=>{this.exportBackup();})
+            Button('从备份恢复').enabled(!this.busy).onClick(()=>{this.selectBackup();})
+            if (!this.masterEnabled) { Text('当前数据绑定这台手机；请先设置主密码，再导出可在其他手机恢复的备份。').fontSize(14) }
+          } else {
           TextInput({placeholder:'搜索网站或应用',text:this.search}).onChange((v:string)=>{this.search=v;})
           ForEach(this.entries.filter((r:VaultRecord)=>r.site.toLowerCase().includes(this.search.toLowerCase())),
             (record:VaultRecord)=>{this.recordView(record)}, (record:VaultRecord)=>record.id)
@@ -294,6 +359,7 @@ struct Index {
           Button('随机生成密码').onClick(()=>{this.password=Vault.generateSecret();})
           TextInput({placeholder:'备注',text:this.notes}).onChange((v:string)=>{this.notes=v;})
           Row({space:12}) { Button('保存').enabled(!this.busy).onClick(()=>{this.addOrConfirm();}); Button('清空').onClick(()=>{this.clearForm();}) }
+          }
         }
       }.width('100%').padding(20)
     }.width('100%').height('100%')
