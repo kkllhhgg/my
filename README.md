@@ -23,3 +23,5 @@
 真机安装需要华为开发者账号、HarmonyOS 调试证书、设备 UDID 和包含该设备的调试 Profile；参阅 https://developer.huawei.com/consumer/en/doc/doccenter-deveco-studio/ide-command-line-building-app/ 。不要将私钥、证书密码或真实密码提交到仓库。
 
 Python 参考原型可通过 `python -m unittest discover -s 测试 -v` 测试；它与鸿蒙应用的数据格式不同，二者备份不互通。
+
+此版本按使用者选择从独立的空密码库开始。先前的开发测试库仍保留在设备私有存储中，不会自动显示或删除；后续若需迁移它，必须单独实现并确认。
