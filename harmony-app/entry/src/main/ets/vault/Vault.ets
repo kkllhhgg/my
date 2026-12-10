@@ -286,6 +286,14 @@ export class Vault {
       await vault.restoreBackup(backup, recovery, true);
       await vault.unlock('temporary-master-123');
       if (vault.records.length !== 1 || vault.records[0].id !== 'synthetic') { throw new Error('Backup restore failed'); }
+      const replacement=await vault.regenerateRecovery(); vault.lock();
+      let oldRejected:boolean=false;
+      try { await vault.unlock(recovery,true); } catch (_) { oldRejected=true; }
+      if (!oldRejected) { throw new Error('Old recovery key still works'); }
+      await vault.unlock(replacement,true);
+      if (vault.records.length !== 1 || vault.records[0].id !== 'synthetic') { throw new Error('New recovery key failed'); }
+      await vault.restoreBackup(backup,recovery,true); await vault.unlock(recovery,true);
+      if (vault.records.length !== 1 || vault.records[0].id !== 'synthetic') { throw new Error('Old backup recovery failed'); }
     } finally {
       vault.lock();
       await preferences.deletePreferences(context, { name: name });
