@@ -29,6 +29,9 @@ struct Index {
   @State username: string = '';
   @State password: string = '';
   @State passwordLength: string = '24';
+  @State useLower: boolean = true;
+  @State useUpper: boolean = true;
+  @State useSymbols: boolean = false;
   @State notes: string = '';
   @State editId: string = '';
   @State revealedId: string = '';
@@ -261,7 +264,9 @@ struct Index {
     if (!/^[0-9]+$/.test(value)) { this.message='请输入 1 到 128 之间的密码位数。'; return; }
     const length=Number(value);
     if (!Number.isInteger(length) || length < 1 || length > 128) { this.message='请输入 1 到 128 之间的密码位数。'; return; }
-    try { this.password=Vault.generateSecret(length); this.message='已生成 ' + length + ' 位随机密码。'; }
+    const required = 1 + (this.useLower ? 1 : 0) + (this.useUpper ? 1 : 0) + (this.useSymbols ? 1 : 0);
+    if (length < required) { this.message='当前选择了 ' + required + ' 种字符，密码位数不能少于 ' + required + ' 位。'; return; }
+    try { this.password=Vault.generateSecret(length, this.useLower, this.useUpper, this.useSymbols); this.message='已生成 ' + length + ' 位随机密码。'; }
     catch (_) { this.message='生成密码失败，请重试。'; }
   }
   async saveEntry(replaceId: string): Promise<void> {
@@ -446,6 +451,13 @@ struct Index {
           TextInput({placeholder:'密码',text:this.password}).type(InputType.Password).onChange((v:string)=>{this.password=v;})
           TextInput({placeholder:'随机密码位数（1–128）',text:this.passwordLength}).type(InputType.Number)
             .onChange((v:string)=>{this.passwordLength=v;})
+          Text('数字必含；可选择其他字符：').width('100%')
+          Row({space: 6}) {
+            Button(this.useLower ? '✓ 小写字母' : '小写字母').onClick(()=>{this.useLower=!this.useLower;})
+            Button(this.useUpper ? '✓ 大写字母' : '大写字母').onClick(()=>{this.useUpper=!this.useUpper;})
+          }
+          Button(this.useSymbols ? '✓ 符号' : '符号').onClick(()=>{this.useSymbols=!this.useSymbols;})
+          Text('符号范围：! @ # $ % * + ? _ -').fontSize(14).width('100%')
           Button('按位数生成随机密码').onClick(()=>{this.generatePassword();})
           TextInput({placeholder:'备注',text:this.notes}).onChange((v:string)=>{this.notes=v;})
           Row({space:12}) { Button('保存').enabled(!this.busy).onClick(()=>{this.addOrConfirm();}); Button('清空').onClick(()=>{this.clearForm();}) }
