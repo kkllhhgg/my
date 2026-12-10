@@ -307,11 +307,20 @@ export class Vault {
   }
   static async selfTest(): Promise<void> {
     for (const length of [1, 17, 24, 128]) {
-      if (Vault.generateSecret(length).length !== length) { throw new Error('Password length self-test failed'); }
+      if (Vault.generateSecret(length, false, false, false).length !== length) { throw new Error('Password length self-test failed'); }
     }
     let lengthRejected: boolean = false;
     try { Vault.generateSecret(0); } catch (_) { lengthRejected = true; }
     if (!lengthRejected) { throw new Error('Invalid password length accepted'); }
+    const mixed = Vault.generateSecret(24, true, true, true);
+    if (!/[0-9]/.test(mixed) || !/[a-z]/.test(mixed) || !/[A-Z]/.test(mixed) || !/[!@#$%*+?_-]/.test(mixed)) {
+      throw new Error('Password character type self-test failed');
+    }
+    const digits = Vault.generateSecret(32, false, false, false);
+    if (!/^[0-9]+$/.test(digits)) { throw new Error('Digits-only self-test failed'); }
+    let shortRejected: boolean = false;
+    try { Vault.generateSecret(3, true, true, true); } catch (_) { shortRejected = true; }
+    if (!shortRejected) { throw new Error('Too-short password accepted'); }
     const vector: cryptoFramework.PBKDF2Spec = { algName: 'PBKDF2', password: 'password',
       salt: new Uint8Array([115,97,108,116]), iterations: 1, keySize: 32 };
     const derived = await cryptoFramework.createKdf('PBKDF2|SHA256').generateSecret(vector);
@@ -329,12 +338,27 @@ export class Vault {
     key.fill(0);
     if (!rejected) { throw new Error('Cipher tag self-test failed'); }
   }
-  static generateSecret(length: number): string {
+  static randomIndex(limit: number): number {
+    const ceiling = Math.floor(256 / limit) * limit;
+    let value: number = 0;
+    do { value = random(1)[0]; } while (value >= ceiling);
+    return value % limit;
+  }
+  static generateSecret(length: number, lower: boolean = false, upper: boolean = false, symbols: boolean = false): string {
     if (!Number.isInteger(length) || length < 1 || length > 128) { throw new Error('Invalid password length'); }
-    const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    const data=random(length); let result='';
-    for (let i=0;i<data.length;i++) { result += alphabet.charAt(data[i] & 63); }
-    return result;
+    const groups: string[] = ['0123456789'];
+    if (lower) { groups.push('abcdefghijklmnopqrstuvwxyz'); }
+    if (upper) { groups.push('ABCDEFGHIJKLMNOPQRSTUVWXYZ'); }
+    if (symbols) { groups.push('!@#$%*+?_-'); }
+    if (length < groups.length) { throw new Error('Password too short for selected character types'); }
+    const alphabet = groups.join('');
+    const chars: string[] = [];
+    for (const group of groups) { chars.push(group.charAt(Vault.randomIndex(group.length))); }
+    while (chars.length < length) { chars.push(alphabet.charAt(Vault.randomIndex(alphabet.length))); }
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = Vault.randomIndex(i + 1); const value = chars[i]; chars[i] = chars[j]; chars[j] = value;
+    }
+    return chars.join('');
   }
   static newId(): string { return hex(random(16)); }
 }
