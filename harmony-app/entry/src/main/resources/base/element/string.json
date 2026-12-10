@@ -1,1 +1,16 @@
-{ "string": [{ "name": "app_name", "value": "密码库开发版" }, { "name": "module_desc", "value": "密码库开发框架" }, { "name": "ability_desc", "value": "密码库开发框架" }] }
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "密码管家"
+    },
+    {
+      "name": "module_desc",
+      "value": "密码库开发框架"
+    },
+    {
+      "name": "ability_desc",
+      "value": "密码库开发框架"
+    }
+  ]
+}

@@ -1,1 +1,8 @@
-{ "string": [{ "name": "app_name", "value": "密码库开发版" }] }
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "密码管家"
+    }
+  ]
+}

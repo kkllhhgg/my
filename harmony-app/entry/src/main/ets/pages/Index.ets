@@ -23,6 +23,8 @@ struct Index {
   @State master: string = '';
   @State masterConfirm: string = '';
   @State search: string = '';
+  @State folderName: string = '';
+  @State selectedFolder: string = '';
   @State site: string = '';
   @State username: string = '';
   @State password: string = '';
@@ -58,7 +60,7 @@ struct Index {
     this.generation++;
     if (this.vault !== null) { this.vault.lock(); }
     this.unlocked = false; this.master = ''; this.masterConfirm = ''; this.entries = []; this.search = '';
-    this.clearForm(); this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false; this.settingsOpen = false;
+    this.clearForm(); this.folderName = ''; this.selectedFolder = ''; this.revealedId = ''; this.recoveryNotice = ''; this.resetMode = false; this.settingsOpen = false;
   }
   async openLocalVault(createIfMissing: boolean): Promise<void> {
     if (this.vault===null || this.busy || this.masterEnabled || this.unlocked) { return; }
@@ -265,8 +267,10 @@ struct Index {
   async saveEntry(replaceId: string): Promise<void> {
     if (this.vault === null || this.busy || this.site.trim().length === 0) { this.message='请输入网站或应用名称。'; return; }
     const vault = this.vault; const generation = this.generation;
+    const existing = this.entries.find((item: VaultRecord) => item.id === replaceId && item.kind !== 'folder');
+    const folder = existing !== undefined ? (existing.folderId ?? '') : this.selectedFolder;
     const record: VaultRecord = { id: replaceId.length > 0 ? replaceId : Vault.newId(), site: this.site.trim(),
-      username: this.username, password: this.password, notes: this.notes };
+      username: this.username, password: this.password, notes: this.notes, folderId: folder };
     let next: VaultRecord[] = this.entries.filter((item: VaultRecord) => item.id !== replaceId);
     next.push(record); this.busy = true;
     try { await vault.save(next); if (generation !== this.generation) { vault.lock(); return; }
@@ -276,7 +280,7 @@ struct Index {
   addOrConfirm(): void {
     if (this.site.trim().length === 0) { this.message='请输入网站或应用名称。'; return; }
     if (this.editId.length > 0) { this.saveEntry(this.editId); return; }
-    const matches = this.entries.filter((r: VaultRecord) => r.site.toLowerCase() === this.site.trim().toLowerCase());
+    const matches = this.entries.filter((r: VaultRecord) => r.kind !== 'folder' && r.site.toLowerCase() === this.site.trim().toLowerCase());
     if (matches.length === 0) { this.saveEntry(''); return; }
     let choices: AlertDialogButtonOptions[] = [
       { value: '取消', action: () => {} },
@@ -296,6 +300,50 @@ struct Index {
       this.entries=next; this.message='已删除。'; }
     catch (_) { this.message='删除失败。'; } finally { this.busy=false; }
   }
+  async createFolder(): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const name=this.folderName.trim();
+    if (name.length === 0 || name.length > 60) { this.message='请输入 1 到 60 个字符的密码库名称。'; return; }
+    if (name.toLowerCase() === '默认' || this.entries.some((r:VaultRecord)=>r.kind==='folder' && r.site.toLowerCase()===name.toLowerCase())) {
+      this.message='这个密码库名称已存在。'; return;
+    }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    const folder:VaultRecord={id:Vault.newId(),kind:'folder',site:name,username:'',password:'',notes:''};
+    const next=this.entries.concat([folder]);
+    try { await vault.save(next); if (generation!==this.generation) { vault.lock(); return; }
+      this.entries=next; this.folderName=''; this.selectedFolder=folder.id; this.clearForm(); this.message='密码库已创建。'; }
+    catch (_) { this.message='创建密码库失败，请重试。'; } finally { this.busy=false; }
+  }
+  async moveRecord(record: VaultRecord, folderId: string): Promise<void> {
+    if (this.vault === null || this.busy) { return; }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    const next:VaultRecord[]=this.entries.map((r:VaultRecord):VaultRecord => {
+      if (r.id !== record.id) { return r; }
+      return {id:r.id,site:r.site,username:r.username,password:r.password,notes:r.notes,folderId:folderId};
+    });
+    try { await vault.save(next); if (generation!==this.generation) { vault.lock(); return; }
+      this.entries=next; if (this.editId===record.id) { this.clearForm(); } this.message='记录已移动。'; }
+    catch (_) { this.message='移动记录失败，请重试。'; } finally { this.busy=false; }
+  }
+  chooseFolder(record: VaultRecord): void {
+    let choices:AlertDialogButtonOptions[]=[{value:'取消',action:()=>{}},
+      {value:'默认',action:()=>{this.moveRecord(record,'');}}];
+    this.entries.filter((r:VaultRecord)=>r.kind==='folder').forEach((folder:VaultRecord)=>{
+      choices.push({value:folder.site,action:()=>{this.moveRecord(record,folder.id);}});
+    });
+    AlertDialog.show({title:'移动到密码库',message:'选择目标密码库。',buttons:choices});
+  }
+  async deleteFolder(folderId: string): Promise<void> {
+    if (this.vault === null || this.busy || folderId.length === 0) { return; }
+    if (this.entries.some((r:VaultRecord)=>r.kind!=='folder' && (r.folderId ?? '')===folderId)) {
+      this.message='请先移动或删除这个密码库内的记录。'; return;
+    }
+    const vault=this.vault; const generation=this.generation; this.busy=true;
+    const next=this.entries.filter((r:VaultRecord)=>r.id!==folderId);
+    try { await vault.save(next); if (generation!==this.generation) { vault.lock(); return; }
+      this.entries=next; this.selectedFolder=''; this.clearForm(); this.message='空密码库已删除。'; }
+    catch (_) { this.message='删除密码库失败，请重试。'; } finally { this.busy=false; }
+  }
   @Builder recordView(record: VaultRecord) {
     Column({ space: 5 }) {
       Text(record.site).fontSize(19).fontWeight(FontWeight.Bold).width('100%')
@@ -307,6 +355,7 @@ struct Index {
         Button('复制密码').onClick(() => { this.copyValue(record.password); })
       }.width('100%')
       Row({ space: 12 }) {
+        Button('移动').onClick(() => { this.chooseFolder(record); })
         Button('编辑').onClick(() => { this.editId=record.id; this.site=record.site; this.username=record.username;
           this.password=record.password; this.notes=record.notes; })
         Button('删除').onClick(() => { AlertDialog.show({ title:'删除记录？', message:'此操作无法撤销。',
@@ -317,7 +366,7 @@ struct Index {
   build() {
     Scroll() {
       Column({ space: 12 }) {
-        Text('本地密码库 · 开发测试版').fontSize(24).fontWeight(FontWeight.Bold)
+        Text('我的密码库').fontSize(24).fontWeight(FontWeight.Bold)
         Text(this.message).fontSize(14).fontColor('#A33A2A').width('100%')
         if (!this.privacyReady) { Text('无法启用隐私窗口，密码库已停用。请检查系统权限。') }
         else if (!this.ready) { Text('正在打开…') }
@@ -374,8 +423,22 @@ struct Index {
             Button('从备份恢复').enabled(!this.busy).onClick(()=>{this.selectBackup();})
             if (!this.masterEnabled) { Text('当前数据绑定这台手机；请先设置主密码，再导出可在其他手机恢复的备份。').fontSize(14) }
           } else {
-          TextInput({placeholder:'搜索网站或应用',text:this.search}).onChange((v:string)=>{this.search=v;})
-          ForEach(this.entries.filter((r:VaultRecord)=>r.site.toLowerCase().includes(this.search.toLowerCase())),
+          Text('密码库').fontSize(20).width('100%')
+          Text('各密码库共用相同的解锁方式和加密备份。').fontSize(14).width('100%')
+          Button(this.selectedFolder === '' ? '✓ 默认' : '默认').onClick(()=>{this.selectedFolder='';this.clearForm();})
+          ForEach(this.entries.filter((r:VaultRecord)=>r.kind==='folder'), (folder:VaultRecord)=>{
+            Button(this.selectedFolder===folder.id ? '✓ ' + folder.site : folder.site)
+              .onClick(()=>{this.selectedFolder=folder.id;this.clearForm();})
+          }, (folder:VaultRecord)=>folder.id)
+          TextInput({placeholder:'新密码库名称',text:this.folderName}).onChange((v:string)=>{this.folderName=v;})
+          Button('创建密码库').enabled(!this.busy).onClick(()=>{this.createFolder();})
+          if (this.selectedFolder.length > 0) {
+            Button('删除当前空密码库').enabled(!this.busy).onClick(()=>{AlertDialog.show({title:'删除这个密码库？',
+              message:'只能删除没有记录的密码库。',primaryButton:{value:'取消',action:()=>{}},
+              secondaryButton:{value:'删除',action:()=>{this.deleteFolder(this.selectedFolder);}}});})
+          }
+          TextInput({placeholder:'搜索当前密码库',text:this.search}).onChange((v:string)=>{this.search=v;})
+          ForEach(this.entries.filter((r:VaultRecord)=>r.kind!=='folder' && (r.folderId ?? '')===this.selectedFolder && r.site.toLowerCase().includes(this.search.toLowerCase())),
             (record:VaultRecord)=>{this.recordView(record)}, (record:VaultRecord)=>record.id)
           Text(this.editId.length > 0 ? '编辑记录' : '新增记录').fontSize(20)
           TextInput({placeholder:'网站或应用名称',text:this.site}).onChange((v:string)=>{this.site=v;})

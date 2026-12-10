@@ -11,6 +11,8 @@ export interface VaultRecord {
   username: string;
   password: string;
   notes: string;
+  kind?: string;
+  folderId?: string;
 }
 interface Box { nonce: string; ciphertext: string; tag: string; }
 interface Wrapped { salt: string; box: Box; }
@@ -253,8 +255,11 @@ export class Vault {
       await vault.createLocal();
       if (vault.hasMaster()) { throw new Error('Unexpected master password'); }
       const record:VaultRecord={id:'synthetic',site:'example.test',username:'test',password:'not-real',notes:''};
-      await vault.save([record]); vault.lock(); await vault.unlockLocal();
-      if (vault.records.length!==1 || vault.records[0].id!=='synthetic') { throw new Error('Local reopen failed'); }
+      const folder:VaultRecord={id:'folder-test',kind:'folder',site:'测试',username:'',password:'',notes:''};
+      const categorized:VaultRecord={id:'inside-folder',site:'other.test',username:'user',password:'dummy',notes:'',folderId:'folder-test'};
+      await vault.save([record,folder,categorized]); vault.lock(); await vault.unlockLocal();
+      if (vault.records.length!==3 || vault.records[0].id!=='synthetic' ||
+          vault.records[1].kind!=='folder' || vault.records[2].folderId!=='folder-test') { throw new Error('Local reopen failed'); }
       const recovery=await vault.setMaster('temporary-master-123');
       if (!vault.hasMaster()) { throw new Error('Master not enabled'); }
       vault.lock();
@@ -262,7 +267,7 @@ export class Vault {
       try { await vault.unlockLocal(); } catch (_) { localRejected=true; }
       if (!localRejected) { throw new Error('Local bypass still enabled'); }
       await vault.unlock(recovery,true);
-      if (vault.records.length!==1 || vault.records[0].id!=='synthetic') { throw new Error('Recovery failed'); }
+      if (vault.records.length!==3 || vault.records[0].id!=='synthetic' || vault.records[2].folderId!=='folder-test') { throw new Error('Recovery failed'); }
     } finally { vault.lock(); await preferences.deletePreferences(context,{name:name}); }
   }
   static async recoverySelfTest(context: common.Context): Promise<void> {
