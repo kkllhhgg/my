@@ -26,6 +26,7 @@ struct Index {
   @State site: string = '';
   @State username: string = '';
   @State password: string = '';
+  @State passwordLength: string = '24';
   @State notes: string = '';
   @State editId: string = '';
   @State revealedId: string = '';
@@ -253,6 +254,14 @@ struct Index {
     } catch (_) { this.message='重设失败：主密码至少需要 10 个字符。'; }
     finally { this.busy=false; }
   }
+  generatePassword(): void {
+    const value=this.passwordLength.trim();
+    if (!/^[0-9]+$/.test(value)) { this.message='请输入 1 到 128 之间的密码位数。'; return; }
+    const length=Number(value);
+    if (!Number.isInteger(length) || length < 1 || length > 128) { this.message='请输入 1 到 128 之间的密码位数。'; return; }
+    try { this.password=Vault.generateSecret(length); this.message='已生成 ' + length + ' 位随机密码。'; }
+    catch (_) { this.message='生成密码失败，请重试。'; }
+  }
   async saveEntry(replaceId: string): Promise<void> {
     if (this.vault === null || this.busy || this.site.trim().length === 0) { this.message='请输入网站或应用名称。'; return; }
     const vault = this.vault; const generation = this.generation;
@@ -372,7 +381,9 @@ struct Index {
           TextInput({placeholder:'网站或应用名称',text:this.site}).onChange((v:string)=>{this.site=v;})
           TextInput({placeholder:'账号',text:this.username}).onChange((v:string)=>{this.username=v;})
           TextInput({placeholder:'密码',text:this.password}).type(InputType.Password).onChange((v:string)=>{this.password=v;})
-          Button('随机生成密码').onClick(()=>{this.password=Vault.generateSecret();})
+          TextInput({placeholder:'随机密码位数（1–128）',text:this.passwordLength}).type(InputType.Number)
+            .onChange((v:string)=>{this.passwordLength=v;})
+          Button('按位数生成随机密码').onClick(()=>{this.generatePassword();})
           TextInput({placeholder:'备注',text:this.notes}).onChange((v:string)=>{this.notes=v;})
           Row({space:12}) { Button('保存').enabled(!this.busy).onClick(()=>{this.addOrConfirm();}); Button('清空').onClick(()=>{this.clearForm();}) }
           }

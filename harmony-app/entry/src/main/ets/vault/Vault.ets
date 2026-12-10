@@ -301,6 +301,12 @@ export class Vault {
     }
   }
   static async selfTest(): Promise<void> {
+    for (const length of [1, 17, 24, 128]) {
+      if (Vault.generateSecret(length).length !== length) { throw new Error('Password length self-test failed'); }
+    }
+    let lengthRejected: boolean = false;
+    try { Vault.generateSecret(0); } catch (_) { lengthRejected = true; }
+    if (!lengthRejected) { throw new Error('Invalid password length accepted'); }
     const vector: cryptoFramework.PBKDF2Spec = { algName: 'PBKDF2', password: 'password',
       salt: new Uint8Array([115,97,108,116]), iterations: 1, keySize: 32 };
     const derived = await cryptoFramework.createKdf('PBKDF2|SHA256').generateSecret(vector);
@@ -318,6 +324,9 @@ export class Vault {
     key.fill(0);
     if (!rejected) { throw new Error('Cipher tag self-test failed'); }
   }
-  static generateSecret(): string { return hex(random(24)); }
+  static generateSecret(length: number): string {
+    if (!Number.isInteger(length) || length < 1 || length > 128) { throw new Error('Invalid password length'); }
+    return hex(random(Math.ceil(length / 2))).substring(0, length);
+  }
   static newId(): string { return hex(random(16)); }
 }
