@@ -77,7 +77,7 @@ export class Vault {
   private constructor(store: preferences.Preferences) { this.store = store; }
   static async open(context: common.Context): Promise<Vault> {
     // Keep the earlier test vault untouched; the personal vault begins empty.
-    return new Vault(await preferences.getPreferences(context, { name: 'encrypted-vault-personal-v2' }));
+    return new Vault(await preferences.getPreferences(context, { name: 'isolated-folder-test-20261210' }));
   }
   hasVault(): boolean { return this.store.hasSync('vault'); }
   hasMaster(): boolean {
