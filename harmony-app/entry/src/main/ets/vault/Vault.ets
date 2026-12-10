@@ -331,7 +331,10 @@ export class Vault {
   }
   static generateSecret(length: number): string {
     if (!Number.isInteger(length) || length < 1 || length > 128) { throw new Error('Invalid password length'); }
-    return hex(random(Math.ceil(length / 2))).substring(0, length);
+    const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const data=random(length); let result='';
+    for (let i=0;i<data.length;i++) { result += alphabet[data[i] & 63]; }
+    return result;
   }
   static newId(): string { return hex(random(16)); }
 }
