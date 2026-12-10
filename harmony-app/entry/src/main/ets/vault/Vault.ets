@@ -74,7 +74,7 @@ export class Vault {
   records: VaultRecord[] = [];
   private constructor(store: preferences.Preferences) { this.store = store; }
   static async open(context: common.Context): Promise<Vault> {
-    return new Vault(await preferences.getPreferences(context, { name: 'encrypted-vault' }));
+    return new Vault(await preferences.getPreferences(context, { name: 'isolated-first-launch-test-20261210' }));
   }
   hasVault(): boolean { return this.store.hasSync('vault'); }
   hasMaster(): boolean {
